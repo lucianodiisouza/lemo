@@ -152,6 +152,17 @@ struct MoleService {
         return Self.stripANSI(raw)
     }
 
+    /// Past cleanup sessions via `mo history --json`.
+    func fetchHistory() async throws -> History {
+        guard let mo = Self.moPath() else { throw MoleError.binaryNotFound("mo") }
+        let data = try await run(mo, ["history", "--json"])
+        do {
+            return try JSONDecoder().decode(History.self, from: data)
+        } catch {
+            throw MoleError.decodeFailed(error.localizedDescription)
+        }
+    }
+
     /// Opens Terminal.app running the interactive `mo clean`, so the user
     /// stays in control of sudo and Mole's own confirmation prompts.
     /// The GUI intentionally never performs destructive cleaning itself.
