@@ -42,8 +42,15 @@ final class AnalyzerModel: ObservableObject {
     }
 }
 
+enum AnalyzerViewMode: String, CaseIterable {
+    case list = "List"
+    case treemap = "Treemap"
+    var icon: String { self == .list ? "list.bullet" : "square.grid.3x3.fill" }
+}
+
 struct AnalyzerView: View {
     @StateObject private var model = AnalyzerModel()
+    @State private var mode: AnalyzerViewMode = .list
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -58,7 +65,13 @@ struct AnalyzerView: View {
                 ProgressView("Scanning \(model.path)…")
                     .frame(maxWidth: .infinity, minHeight: 300)
             } else {
-                list
+                switch mode {
+                case .list: list
+                case .treemap:
+                    TreemapView(entries: model.entries) { entry in
+                        Task { await model.enter(entry) }
+                    }
+                }
             }
         }
         .padding(24)
@@ -73,6 +86,13 @@ struct AnalyzerView: View {
                 Text("Find what's eating your space").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
+            Picker("", selection: $mode) {
+                ForEach(AnalyzerViewMode.allCases, id: \.self) { m in
+                    Image(systemName: m.icon).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
             Button {
                 Task { await model.up() }
             } label: { Label("Up", systemImage: "arrow.up") }
