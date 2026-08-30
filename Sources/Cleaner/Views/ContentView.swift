@@ -4,6 +4,7 @@ enum Section: String, CaseIterable, Identifiable {
     case dashboard = "Dashboard"
     case analyzer = "Disk Analyzer"
     case clean = "Clean"
+    case history = "History"
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .dashboard: return "gauge.with.dots.needle.67percent"
         case .analyzer: return "chart.pie.fill"
         case .clean: return "sparkles"
+        case .history: return "clock.arrow.circlepath"
         }
     }
 }
@@ -44,6 +46,7 @@ struct ContentView: View {
             case .dashboard: DashboardView()
             case .analyzer: AnalyzerView()
             case .clean: CleanView()
+            case .history: HistoryView()
             }
         }
     }
