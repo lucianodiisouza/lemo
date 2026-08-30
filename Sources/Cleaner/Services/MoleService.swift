@@ -144,10 +144,11 @@ struct MoleService {
         }
     }
 
-    /// Human-readable cleanup preview via `mo clean --dry-run` (no JSON exists).
-    func cleanDryRun() async throws -> String {
+    /// Human-readable `--dry-run` preview for a maintenance command
+    /// (e.g. `clean`, `purge`). These have no JSON output.
+    func dryRunPreview(command: String) async throws -> String {
         guard let mo = Self.moPath() else { throw MoleError.binaryNotFound("mo") }
-        let data = try await run(mo, ["clean", "--dry-run"], allowNonZero: true)
+        let data = try await run(mo, [command, "--dry-run"], allowNonZero: true)
         let raw = String(data: data, encoding: .utf8) ?? ""
         return Self.stripANSI(raw)
     }
@@ -163,15 +164,14 @@ struct MoleService {
         }
     }
 
-    /// Opens Terminal.app running the interactive `mo clean`, so the user
+    /// Opens Terminal.app running an interactive `mo <command>`, so the user
     /// stays in control of sudo and Mole's own confirmation prompts.
-    /// The GUI intentionally never performs destructive cleaning itself.
-    func openCleanInTerminal(dryRun: Bool) async throws {
-        let command = dryRun ? "mo clean --dry-run" : "mo clean"
+    /// The GUI intentionally never performs destructive actions itself.
+    func openInTerminal(command: String) async throws {
         let script = """
         tell application "Terminal"
             activate
-            do script "\(command)"
+            do script "mo \(command)"
         end tell
         """
         _ = try await run("/usr/bin/osascript", ["-e", script])
