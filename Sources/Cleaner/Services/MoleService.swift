@@ -1,0 +1,154 @@
+import Foundation
+
+enum MoleError: LocalizedError {
+    case binaryNotFound(String)
+    case processFailed(String, code: Int32)
+    case decodeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .binaryNotFound(let name):
+            return "Could not locate the \"\(name)\" binary. Is Mole installed? (brew install mole)"
+        case .processFailed(let msg, let code):
+            return "Mole exited with code \(code): \(msg)"
+        case .decodeFailed(let msg):
+            return "Failed to read Mole output: \(msg)"
+        }
+    }
+}
+
+/// Thin wrapper around the `mo` / `analyze-go` binaries.
+struct MoleService {
+
+    // MARK: - Binary discovery
+
+    /// Candidate locations for the `mo` launcher.
+    private static let moCandidates = [
+        "/opt/homebrew/bin/mo",
+        "/usr/local/bin/mo",
+    ]
+
+    /// Candidate locations for the underlying `analyze-go` binary
+    /// (called directly because `mo analyze` requires a TTY).
+    private static let analyzeCandidates = [
+        "/opt/homebrew/opt/mole/libexec/bin/analyze-go",
+        "/usr/local/opt/mole/libexec/bin/analyze-go",
+    ]
+
+    static func moPath() -> String? {
+        firstExisting(moCandidates)
+    }
+
+    static func analyzePath() -> String? {
+        // Prefer the version-stable opt symlink, then derive from the
+        // resolved `mo` launcher (…/Cellar/mole/X/bin/mo → …/libexec/bin/analyze-go).
+        if let direct = firstExisting(analyzeCandidates) { return direct }
+        if let mo = moPath() {
+            let resolved = resolveSymlink(mo)
+            // resolved: …/Cellar/mole/1.52.0/bin/mo → up two, into libexec/bin
+            let versionDir = (resolved as NSString)
+                .deletingLastPathComponent   // …/bin
+            let root = (versionDir as NSString).deletingLastPathComponent // …/mole/1.52.0
+            let candidate = root + "/libexec/bin/analyze-go"
+            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        return nil
+    }
+
+    private static func firstExisting(_ paths: [String]) -> String? {
+        paths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private static func resolveSymlink(_ path: String) -> String {
+        var current = path
+        let fm = FileManager.default
+        for _ in 0..<10 {
+            guard let dest = try? fm.destinationOfSymbolicLink(atPath: current) else { break }
+            if (dest as NSString).isAbsolutePath {
+                current = dest
+            } else {
+                let dir = (current as NSString).deletingLastPathComponent
+                current = (dir as NSString).appendingPathComponent(dest)
+                current = (current as NSString).standardizingPath
+            }
+        }
+        return current
+    }
+
+    // MARK: - Public API
+
+    /// One-shot system metrics via `mo status --json`.
+    func fetchStatus() async throws -> SystemStatus {
+        guard let mo = Self.moPath() else { throw MoleError.binaryNotFound("mo") }
+        let data = try await run(mo, ["status", "--json"])
+        do {
+            return try JSONDecoder().decode(SystemStatus.self, from: data)
+        } catch {
+            throw MoleError.decodeFailed(error.localizedDescription)
+        }
+    }
+
+    /// Disk-usage listing for `path` via `analyze-go -json`.
+    func analyze(path: String) async throws -> AnalyzeResult {
+        guard let bin = Self.analyzePath() else { throw MoleError.binaryNotFound("analyze-go") }
+        let data = try await run(bin, ["-json", path])
+        do {
+            return try JSONDecoder().decode(AnalyzeResult.self, from: data)
+        } catch {
+            throw MoleError.decodeFailed(error.localizedDescription)
+        }
+    }
+
+    /// Human-readable cleanup preview via `mo clean --dry-run` (no JSON exists).
+    func cleanDryRun() async throws -> String {
+        guard let mo = Self.moPath() else { throw MoleError.binaryNotFound("mo") }
+        let data = try await run(mo, ["clean", "--dry-run"], allowNonZero: true)
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        return Self.stripANSI(raw)
+    }
+
+    // MARK: - Process runner
+
+    private func run(_ launchPath: String, _ args: [String], allowNonZero: Bool = false) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: launchPath)
+                process.arguments = args
+
+                let out = Pipe()
+                let err = Pipe()
+                process.standardOutput = out
+                process.standardError = err
+                // No controlling TTY; keep stdin closed so TUIs bail out.
+                process.standardInput = FileHandle.nullDevice
+
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                let outData = out.fileHandleForReading.readDataToEndOfFile()
+                let errData = err.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+
+                if process.terminationStatus != 0 && !allowNonZero {
+                    let msg = String(data: errData, encoding: .utf8) ?? "unknown error"
+                    continuation.resume(throwing: MoleError.processFailed(
+                        msg.trimmingCharacters(in: .whitespacesAndNewlines),
+                        code: process.terminationStatus))
+                    return
+                }
+                continuation.resume(returning: outData)
+            }
+        }
+    }
+
+    private static func stripANSI(_ s: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "\u{001B}\\[[0-9;]*m") else { return s }
+        let range = NSRange(s.startIndex..., in: s)
+        return regex.stringByReplacingMatches(in: s, range: range, withTemplate: "")
+    }
+}
