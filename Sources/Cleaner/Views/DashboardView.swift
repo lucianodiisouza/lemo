@@ -3,19 +3,68 @@ import SwiftUI
 @MainActor
 final class DashboardModel: ObservableObject {
     @Published var status: SystemStatus?
+    @Published var cpuHistory: [CPUSample] = []
     @Published var error: String?
     @Published var loading = false
+    @Published var live = false
 
     private let service = MoleService()
+    private var streamTask: Task<Void, Never>?
+    private var savedHardware: SystemStatus.Hardware?
+    private var sampleCounter = 0
+    private let maxHistory = 60
 
+    /// One-shot fetch — also captures the hardware header the watch stream omits.
     func refresh() async {
         loading = true
         defer { loading = false }
         do {
-            status = try await service.fetchStatus()
+            let s = try await service.fetchStatus()
+            if let hw = s.hardware, !(hw.model ?? "").isEmpty { savedHardware = hw }
+            apply(s)
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    func toggleLive() {
+        live ? stopLive() : startLive()
+    }
+
+    func startLive() {
+        guard streamTask == nil else { return }
+        live = true
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                for try await tick in service.statusStream(interval: "1s") {
+                    if Task.isCancelled { break }
+                    await MainActor.run { self.apply(tick) }
+                }
+            } catch {
+                await MainActor.run { self.error = error.localizedDescription; self.stopLive() }
+            }
+        }
+    }
+
+    func stopLive() {
+        streamTask?.cancel()
+        streamTask = nil
+        live = false
+    }
+
+    private func apply(_ incoming: SystemStatus) {
+        var merged = incoming
+        // Watch ticks drop the hardware header — keep the one from the snapshot.
+        if (merged.hardware?.model ?? "").isEmpty { merged.hardware = savedHardware }
+        status = merged
+
+        let usage = merged.cpu?.usage ?? 0
+        sampleCounter += 1
+        cpuHistory.append(CPUSample(id: sampleCounter, value: usage))
+        if cpuHistory.count > maxHistory {
+            cpuHistory.removeFirst(cpuHistory.count - maxHistory)
         }
     }
 }
@@ -36,6 +85,10 @@ struct DashboardView: View {
 
                 if let status = model.status {
                     healthAndGauges(status)
+                    LiveCPUChart(samples: model.cpuHistory, live: model.live)
+                    if let perCore = status.cpu?.perCore, !perCore.isEmpty {
+                        PerCoreBars(perCore: perCore)
+                    }
                     tiles(status)
                     disks(status)
                 } else if model.loading {
@@ -47,6 +100,7 @@ struct DashboardView: View {
         }
         .background(.background)
         .task { await model.refresh() }
+        .onDisappear { model.stopLive() }
     }
 
     private var header: some View {
@@ -61,13 +115,19 @@ struct DashboardView: View {
                 }
             }
             Spacer()
+            Toggle(isOn: Binding(get: { model.live }, set: { _ in model.toggleLive() })) {
+                Label("Live", systemImage: "dot.radiowaves.left.and.right")
+            }
+            .toggleStyle(.button)
+            .tint(.green)
+
             Button {
                 Task { await model.refresh() }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.loading)
+            .disabled(model.loading || model.live)
         }
     }
 
