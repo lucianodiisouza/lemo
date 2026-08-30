@@ -18,10 +18,20 @@ final class CleanModel: ObservableObject {
             self.error = error.localizedDescription
         }
     }
+
+    func openInTerminal() async {
+        do {
+            try await service.openCleanInTerminal(dryRun: false)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
 
 struct CleanView: View {
     @StateObject private var model = CleanModel()
+    @State private var confirmClean = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -35,8 +45,23 @@ struct CleanView: View {
                 Button {
                     Task { await model.runDryRun() }
                 } label: { Label("Preview (Dry Run)", systemImage: "eye") }
+                    .buttonStyle(.bordered)
+                    .disabled(model.loading)
+                Button {
+                    confirmClean = true
+                } label: { Label("Clean in Terminal…", systemImage: "sparkles") }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.loading)
+            }
+            .confirmationDialog(
+                "Open Terminal to run Mole cleanup?",
+                isPresented: $confirmClean,
+                titleVisibility: .visible
+            ) {
+                Button("Open Terminal") { Task { await model.openInTerminal() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This launches Terminal running `mo clean`. Mole will ask for confirmation and your password before deleting anything — you stay in control. Lemo never deletes files itself.")
             }
 
             noticeBanner

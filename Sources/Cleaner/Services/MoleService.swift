@@ -152,6 +152,20 @@ struct MoleService {
         return Self.stripANSI(raw)
     }
 
+    /// Opens Terminal.app running the interactive `mo clean`, so the user
+    /// stays in control of sudo and Mole's own confirmation prompts.
+    /// The GUI intentionally never performs destructive cleaning itself.
+    func openCleanInTerminal(dryRun: Bool) async throws {
+        let command = dryRun ? "mo clean --dry-run" : "mo clean"
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(command)"
+        end tell
+        """
+        _ = try await run("/usr/bin/osascript", ["-e", script])
+    }
+
     // MARK: - Process runner
 
     private func run(_ launchPath: String, _ args: [String], allowNonZero: Bool = false) async throws -> Data {
