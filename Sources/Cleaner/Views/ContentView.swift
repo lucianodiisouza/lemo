@@ -35,7 +35,7 @@ struct ContentView: View {
                     Image(systemName: "wand.and.stars")
                         .font(.title3)
                         .foregroundStyle(.tint)
-                    Text("Cleaner")
+                    Text("Lemo")
                         .font(.title3.bold())
                     Spacer()
                 }
