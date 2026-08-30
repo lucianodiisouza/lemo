@@ -99,6 +99,51 @@ struct MoleService {
         }
     }
 
+    /// Continuous metrics via `mo status --watch` (NDJSON, one object per line).
+    /// The returned stream terminates the underlying process when cancelled.
+    func statusStream(interval: String = "2s") -> AsyncThrowingStream<SystemStatus, Error> {
+        AsyncThrowingStream { continuation in
+            guard let mo = Self.moPath() else {
+                continuation.finish(throwing: MoleError.binaryNotFound("mo"))
+                return
+            }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: mo)
+            process.arguments = ["status", "--watch", "--interval", interval]
+
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = Pipe()
+            process.standardInput = FileHandle.nullDevice
+
+            let reader = Task {
+                do {
+                    for try await line in out.fileHandleForReading.bytes.lines {
+                        if Task.isCancelled { break }
+                        guard let data = line.data(using: .utf8) else { continue }
+                        if let status = try? JSONDecoder().decode(SystemStatus.self, from: data) {
+                            continuation.yield(status)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+
+            continuation.onTermination = { _ in
+                reader.cancel()
+                if process.isRunning { process.terminate() }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+
     /// Human-readable cleanup preview via `mo clean --dry-run` (no JSON exists).
     func cleanDryRun() async throws -> String {
         guard let mo = Self.moPath() else { throw MoleError.binaryNotFound("mo") }
